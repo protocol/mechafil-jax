@@ -1,5 +1,7 @@
+import os
 import unittest
 from datetime import date, timedelta
+from dotenv import load_dotenv
 
 from jax import config
 config.update("jax_enable_x64", True)
@@ -11,13 +13,20 @@ import pystarboard.data as data
 import mechafil.data as mecha_data  # remove this and associated code once we remove this from mechafil
 
 import numpy as np
+import argparse
 
 class TestVesting(unittest.TestCase):
     def test_vesting(self):
-        # setup data access
-        # TODO: better way to do this?
-        data.setup_spacescope('/Users/kiran/code/filecoin-mecha-twin/kiran_spacescope_auth.json')
-        mecha_data.setup_spacescope('/Users/kiran/code/filecoin-mecha-twin/kiran_spacescope_auth.json')
+        # Load the .env file
+        load_dotenv()
+        auth_file_path = os.getenv('SPACESCOPE_AUTH_PATH')
+        
+        # Setup data access
+        if auth_file_path:
+            data.setup_spacescope(auth_file_path)
+            mecha_data.setup_spacescope(auth_file_path)
+        else:
+            raise Exception("SPACESCOPE_AUTH_PATH environment variable is not set")
 
         start_date = date(2021, 3, 16)
         forecast_length = 5*365

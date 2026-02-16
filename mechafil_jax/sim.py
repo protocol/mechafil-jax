@@ -16,6 +16,7 @@ import mechafil_jax.vesting as vesting
 import mechafil_jax.minting as minting
 import mechafil_jax.supply as supply
 import mechafil_jax.constants as C
+from mechafil_jax.locking import create_gamma_trajectory
 
 @partial(jax.jit, static_argnums=(4,5,6,7))
 def run_sim(
@@ -31,8 +32,8 @@ def run_sim(
     baseline_function_EIB: jnp.array = None,
     fil_plus_m: Union[float, jnp.array] = 10.0,
     qa_renew_relative_multiplier_vec: jnp.array = 1.0,
-    gamma: Union[float, jnp.array] = 1.0,
-    gamma_weight_type: Union[int, jnp.array] = 0,
+    burn_boost: Union[float, jnp.array] = 1.0,
+    use_available_supply: bool = False,
 ):
     """
     Run a simulation of the Filecoin network.
@@ -65,12 +66,6 @@ def run_sim(
     qa_renew_relative_multiplier_vec: jnp.array
         The QA renewal relative multiplier. If a float, then the multiplier is constant across the simulation. If it is a vector, then it must
         be of length `forecast_length` and the multiplier can be time-varying. This applies to the forecasts, but not historical data.
-    gamma: Union[float, jnp.array]
-        The gamma parameter. If a float, then the multiplier is constant across the simulation. If it is a vector, then it must
-        be of length `forecast_length` and the multiplier can be time-varying. This applies to the forecasts, but not historical data.
-    gamma_weight_type: Union[int, jnp.array]
-        The gamma weight type. If a float, then the multiplier is constant across the simulation. If it is a vector, then it must
-        be of length `forecast_length` and the multiplier can be time-varying. This applies to the forecasts, but not historical data.
     """
 
     end_date = current_date + datetime.timedelta(days=forecast_length)
@@ -93,6 +88,7 @@ def run_sim(
     init_baseline_eib = data["init_baseline_eib"]
     circ_supply_zero = data["circ_supply_zero"]
     locked_fil_zero = data["locked_fil_zero"]
+    locked_reward_zero = data.get("locked_reward_zero", locked_fil_zero / 2.0)
     daily_burnt_fil = data["daily_burnt_fil"]
     burnt_fil_vec = data["burnt_fil_vec"]
     historical_renewal_rate = data["historical_renewal_rate"]
@@ -112,6 +108,9 @@ def run_sim(
     rb_day_renewed_power_pib = jnp.concatenate((historical_renewed_rb_power_pib, (rb_power_forecast["renewed_power"][:-1])))
     qa_day_onboarded_power_pib = jnp.concatenate([historical_onboarded_qa_power_pib, qa_power_forecast["onboarded_power"][:-1]])
     qa_day_renewed_power_pib = jnp.concatenate([historical_renewed_qa_power_pib, qa_power_forecast["renewed_power"][:-1]])
+    
+    # rb_sched_expire_power_pib = jnp.concatenate([rb_known_scheduled_expire_vec, rb_power_forecast["expire_scheduled_power"][:-1]])
+    # qa_sched_expire_power_pib = jnp.concatenate([qa_known_scheduled_expire_vec, qa_power_forecast["expire_scheduled_power"][:-1]])
 
     #################################################
 
@@ -149,23 +148,19 @@ def run_sim(
     full_lock_target_vec = jnp.concatenate(
         [historical_target_lock, lock_target]
     )
-    historical_gamma = jnp.ones(len(historical_renewal_rate)) * 1.0
-    gamma = jnp.ones(forecast_length) * gamma
-    historical_gamma_weight_type = jnp.zeros(len(historical_renewal_rate))
-    gamma_weight_type = jnp.ones(forecast_length) * gamma_weight_type
-    full_gamma_vec = jnp.concatenate(
-        [historical_gamma, gamma]
-    )
-    full_gamma_weight_type_vec = jnp.concatenate(
-        [historical_gamma_weight_type, gamma_weight_type]
-    )
+    
+    # Set up the gamma smoothening for FIP-81 for the whole simulation duration.
+    full_gamma_vec = create_gamma_trajectory(current_date, 
+                                             forecast_length, 
+                                             len(historical_renewal_rate))
+
     supply_forecast = supply.forecast_circulating_supply(
         np.datetime64(start_date),
         np.datetime64(current_date),
         np.datetime64(end_date),
         circ_supply_zero,
         locked_fil_zero,
-        daily_burnt_fil,
+        daily_burnt_fil*burn_boost,
         duration,
         full_renewal_rate_vec,
         burnt_fil_vec,
@@ -174,7 +169,8 @@ def run_sim(
         known_scheduled_pledge_release_full_vec,
         lock_target=full_lock_target_vec,
         gamma=full_gamma_vec,
-        gamma_weight_type=full_gamma_weight_type_vec,
+        use_available_supply=use_available_supply,
+        locked_reward_zero=locked_reward_zero,
     )
 
     # collate results
@@ -185,6 +181,8 @@ def run_sim(
         "rb_day_renewed_power_pib": rb_day_renewed_power_pib,
         "qa_day_onboarded_power_pib": qa_day_onboarded_power_pib,
         "qa_day_renewed_power_pib": qa_day_renewed_power_pib,
+        "rb_sched_expire_power_pib": rb_power_forecast["expire_scheduled_power"],
+        "qa_sched_expire_power_pib": qa_power_forecast["expire_scheduled_power"],
         "full_renewal_rate": full_renewal_rate_vec,
         **vesting_forecast,
         **minting_forecast,
@@ -204,3 +202,4 @@ def run_sim(
     ############################
 
     return results
+
